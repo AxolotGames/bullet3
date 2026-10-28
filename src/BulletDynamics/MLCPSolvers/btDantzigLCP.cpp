@@ -1323,7 +1323,8 @@ btLCP::btLCP(int _n, int _nskip, int _nub, btScalar *_Adata, btScalar *_x, btSca
 		for (int k = m_nub; k < n; ++k)
 		{
 			if (findex && findex[k] >= 0) continue;
-			if (lo[k] == -BT_INFINITY && hi[k] == BT_INFINITY)
+			// constraints use +/-SIMD_INFINITY (FLT_MAX) for unbounded rows, which also matches +/-BT_INFINITY
+			if (lo[k] <= -SIMD_INFINITY && hi[k] >= SIMD_INFINITY)
 			{
 				btSwapProblem(m_A, m_x, m_b, m_w, lo, hi, m_p, m_state, findex, n, m_nub, k, m_nskip, 0);
 				m_nub++;
