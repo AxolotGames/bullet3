@@ -54,3 +54,23 @@ CMAKE_STATIC_LINKER_FLAGS_RELWITHASAN:STRING=
 
 INSTALL_CMAKE_FILE=0
 INSTALL_LIBS=1
+
+2026-12-12
+
+CMake 4.x needs -DCMAKE_POLICY_VERSION_MINIMUM=3.5 (bullet3 asks for cmake_minimum_required 3.1)
+
+CMAKE_CXX_FLAGS:STRING=/DWIN32 /D_WINDOWS /W3 /GR /EHsc /Zc:__cplusplus /Zc:inline
+(/Zc:inline added. CMake 4.x writes an empty RemoveUnreferencedCodeData into the vcxproj, so the VS default /Zc:inline
+is lost and the release libs grow ~1.8x with unreferenced inline functions. Older CMake left the VS default.)
+
+USE_MSVC_AVX=0
+(Stays off. BulletDynamics now contains MLCPSolvers\btDantzigLCPFastKernels.cpp, which src\BulletDynamics\CMakeLists.txt
+compiles with /arch:AVX by itself. No global setting needed.)
+
+The game also tracks the compiler PDBs (built with /Zi, the objs in the libs reference them). Copy them together with
+the libs (lib\<config>\*.lib -> Dependencies\bullet_2_88\lib\):
+lib\Debug\*_debug.pdb -> Debug\
+lib\RelWithProfiler\*_profiler.pdb -> DevRelease\
+lib\RelWithAsan\*_asan.pdb -> DevRelease_Asan\
+lib\Release\*.pdb -> FastRelease\ and Release\
+(A missing or stale PDB fails the game link on other machines: LNK4099/LNK4204 with linker warnings as errors.)
