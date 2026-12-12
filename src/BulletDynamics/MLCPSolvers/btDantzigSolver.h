@@ -19,6 +19,7 @@ subject to the following restrictions:
 
 #include "btMLCPSolverInterface.h"
 #include "btDantzigLCP.h"
+#include "btDantzigLCPFast.h"
 
 class btDantzigSolver : public btMLCPSolverInterface
 {
@@ -35,14 +36,165 @@ protected:
 	btAlignedObjectArray<int> m_dependencies;
 	btDantzigScratchMemory m_scratchMemory;
 
+	// optional fast path (btDantzigLCPFast.h)
+	bool m_useFastLcp;
+	btDantzigWarmStartCache* m_warmStartCache;
+	btDantzigFastScratchMemory m_fastScratchMemory;
+	btAlignedObjectArray<unsigned char> m_guess;
+	btAlignedObjectArray<unsigned char> m_interior;
+
+	void copyInputs(const btMatrixXu& A, const btVectorXu& b, const btVectorXu& x, const btVectorXu& lo, const btVectorXu& hi, const btAlignedObjectArray<int>& limitDependency, int n)
+	{
+		const btScalar* Aptr = A.getBufferPointer();
+		m_A.resize(n * n);
+		for (int i = 0; i < n * n; i++)
+		{
+			m_A[i] = Aptr[i];
+		}
+
+		m_b.resize(n);
+		m_x.resize(n);
+		m_lo.resize(n);
+		m_hi.resize(n);
+		m_dependencies.resize(n);
+		for (int i = 0; i < n; i++)
+		{
+			m_lo[i] = lo[i];
+			m_hi[i] = hi[i];
+			m_b[i] = b[i];
+			m_x[i] = x[i];
+			m_dependencies[i] = limitDependency[i];
+		}
+	}
+
+#if BT_DANTZIG_FAST_LCP
+	// True when every m_x[i] is finite (bit test: /fp:fast may optimise x != x away) and below
+	// m_acceptableUpperLimitSolution in magnitude. A fast result that fails this is retried, so the fast path never
+	// returns a solution the limit would reject (the limit check in solveMLCP reads the input x, not the solution).
+	bool fastSolutionAcceptable(int n) const
+	{
+		for (int i = 0; i < n; i++)
+		{
+			unsigned int bits;
+			memcpy(&bits, &m_x[i], sizeof(bits));
+			if ((bits & 0x7F800000u) == 0x7F800000u)
+				return false;
+			if (btFabs(m_x[i]) >= m_acceptableUpperLimitSolution)
+				return false;
+		}
+		return true;
+	}
+
+	// True when guess marks at least one row that btSolveDantzigLCPFast puts into its initial block: not a friction
+	// row, not unbounded and lo != hi (the same test as in its constructor). Without one, a warm attempt would be
+	// exactly the cold attempt.
+	bool guessHasUsableRows(const unsigned char* guess, int n) const
+	{
+		for (int i = 0; i < n; i++)
+		{
+			if (guess[i] && m_dependencies[i] < 0 && m_lo[i] != m_hi[i] && !(m_lo[i] <= -SIMD_INFINITY && m_hi[i] >= SIMD_INFINITY))
+				return true;
+		}
+		return false;
+	}
+
+	// Derived from the FastPhysics mod (zlib licence, see btDantzigLCPFast.cpp).
+	// Fast path: warm-started fast solve, then a cold fast solve, then the reference solver. The inputs are
+	// copied again before every retry because the solvers permute them in place.
+	bool solveFastWithFallback(const btMatrixXu& A, const btVectorXu& b, const btVectorXu& x, const btVectorXu& lo, const btVectorXu& hi, const btAlignedObjectArray<int>& limitDependency, int n, btAlignedObjectArray<btScalar>& ww)
+	{
+		const int nub = 0;
+		btDantzigWarmStartCache* cache = m_warmStartCache;
+		unsigned long long key = 0;
+		const unsigned char* guess = 0;
+		if (cache)
+		{
+			key = btDantzigWarmStartCache::computeKey(n, &m_lo[0], &m_hi[0], &m_dependencies[0]);
+			if (cache->lookup(key, n, m_guess) && m_guess.size() == n && guessHasUsableRows(&m_guess[0], n))
+			{
+				guess = &m_guess[0];
+			}
+		}
+
+		bool fastOk = false;
+		bool needsCopy = false;
+		if (guess)
+		{
+			fastOk = btSolveDantzigLCPFast(n, &m_A[0], &m_x[0], &m_b[0], &ww[0], nub, &m_lo[0], &m_hi[0], &m_dependencies[0], m_fastScratchMemory, guess) && fastSolutionAcceptable(n);
+			needsCopy = true;
+		}
+		if (!fastOk)
+		{
+			if (needsCopy)
+			{
+				copyInputs(A, b, x, lo, hi, limitDependency, n);
+				for (int i = 0; i < n; i++)
+				{
+					ww[i] = btScalar(0);
+				}
+			}
+			fastOk = btSolveDantzigLCPFast(n, &m_A[0], &m_x[0], &m_b[0], &ww[0], nub, &m_lo[0], &m_hi[0], &m_dependencies[0], m_fastScratchMemory, 0) && fastSolutionAcceptable(n);
+		}
+		if (cache)
+		{
+			// After a fast failure an empty guess is stored, so the next solve of this structure skips the warm
+			// attempt and starts with the cold one.
+			m_interior.resize(n);
+			for (int i = 0; i < n; i++)
+			{
+				const btScalar xi = m_x[i];
+				const bool unbounded = lo[i] <= -SIMD_INFINITY && hi[i] >= SIMD_INFINITY;
+				m_interior[i] = (fastOk && limitDependency[i] < 0 && !unbounded && lo[i] < xi && xi < hi[i] && xi != btScalar(0)) ? 1 : 0;
+			}
+			cache->store(key, n, &m_interior[0]);
+		}
+		if (fastOk)
+		{
+			return true;
+		}
+
+		// the unmodified reference solver
+		copyInputs(A, b, x, lo, hi, limitDependency, n);
+		for (int i = 0; i < n; i++)
+		{
+			ww[i] = btScalar(0);
+		}
+		return btSolveDantzigLCP(n, &m_A[0], &m_x[0], &m_b[0], &ww[0], nub, &m_lo[0], &m_hi[0], &m_dependencies[0], m_scratchMemory);
+	}
+#endif
+
 public:
 	btDantzigSolver()
-		: m_acceptableUpperLimitSolution(btScalar(1000))
+		: m_acceptableUpperLimitSolution(btScalar(1000)),
+		  m_useFastLcp(false),
+		  m_warmStartCache(0)
 	{
+	}
+
+	// Use the AVX + FMA3 Dantzig kernels with a warm start (btDantzigLCPFast.h). Ignored where they are not
+	// supported. Must not be changed while solveMLCP runs.
+	void setUseFastLcp(bool useFastLcp)
+	{
+		m_useFastLcp = useFastLcp && btDantzigLCPFastSupported();
+	}
+	bool getUseFastLcp() const
+	{
+		return m_useFastLcp;
+	}
+
+	// Optional, not owned. May be shared by several solvers (it is thread safe). Only used by the fast path.
+	void setWarmStartCache(btDantzigWarmStartCache* cache)
+	{
+		m_warmStartCache = cache;
+	}
+	btDantzigWarmStartCache* getWarmStartCache() const
+	{
+		return m_warmStartCache;
 	}
 
 	virtual bool solveMLCP(const btMatrixXu& A, const btVectorXu& b, btVectorXu& x, const btVectorXu& lo, const btVectorXu& hi, const btAlignedObjectArray<int>& limitDependency, int numIterations, bool useSparsity = true)
 	{
+		const bool useFastLcp = m_useFastLcp;
 		bool result = true;
 		int n = b.rows();
 		if (n)
@@ -51,28 +203,20 @@ public:
 			btAlignedObjectArray<btScalar> ww;
 			ww.resize(n);
 
-			const btScalar* Aptr = A.getBufferPointer();
-			m_A.resize(n * n);
-			for (int i = 0; i < n * n; i++)
-			{
-				m_A[i] = Aptr[i];
-			}
+			copyInputs(A, b, x, lo, hi, limitDependency, n);
 
-			m_b.resize(n);
-			m_x.resize(n);
-			m_lo.resize(n);
-			m_hi.resize(n);
-			m_dependencies.resize(n);
-			for (int i = 0; i < n; i++)
+#if BT_DANTZIG_FAST_LCP
+			if (useFastLcp)
 			{
-				m_lo[i] = lo[i];
-				m_hi[i] = hi[i];
-				m_b[i] = b[i];
-				m_x[i] = x[i];
-				m_dependencies[i] = limitDependency[i];
+				result = solveFastWithFallback(A, b, x, lo, hi, limitDependency, n, ww);
 			}
-
-			result = btSolveDantzigLCP(n, &m_A[0], &m_x[0], &m_b[0], &ww[0], nub, &m_lo[0], &m_hi[0], &m_dependencies[0], m_scratchMemory);
+			else
+#else
+			(void)useFastLcp;
+#endif
+			{
+				result = btSolveDantzigLCP(n, &m_A[0], &m_x[0], &m_b[0], &ww[0], nub, &m_lo[0], &m_hi[0], &m_dependencies[0], m_scratchMemory);
+			}
 			if (!result)
 				return result;
 

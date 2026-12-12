@@ -43,6 +43,7 @@ SET(BulletDynamics_SRCS
 	Featherstone/btMultiBodySliderConstraint.cpp
 	Featherstone/btMultiBodySphericalJointMotor.cpp
 	MLCPSolvers/btDantzigLCP.cpp
+	MLCPSolvers/btDantzigLCPFast.cpp
 	MLCPSolvers/btMLCPSolver.cpp
 	MLCPSolvers/btLemkeAlgorithm.cpp
 )
@@ -109,6 +110,7 @@ SET(Featherstone_HDRS
 
 SET(MLCPSolvers_HDRS
 	MLCPSolvers/btDantzigLCP.h
+	MLCPSolvers/btDantzigLCPFast.h
 	MLCPSolvers/btDantzigSolver.h
 	MLCPSolvers/btMLCPSolver.h
 	MLCPSolvers/btMLCPSolverInterface.h
