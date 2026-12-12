@@ -44,6 +44,8 @@ SET(BulletDynamics_SRCS
 	Featherstone/btMultiBodySphericalJointMotor.cpp
 	MLCPSolvers/btDantzigLCP.cpp
 	MLCPSolvers/btDantzigLCPFast.cpp
+	MLCPSolvers/btDantzigLCPFastKernels.cpp
+	MLCPSolvers/btDantzigLCPFastKernels.h
 	MLCPSolvers/btMLCPSolver.cpp
 	MLCPSolvers/btLemkeAlgorithm.cpp
 )
@@ -138,6 +140,17 @@ SET(BulletDynamics_HDRS
 )
 
 
+# The AVX + FMA3 kernels of the Dantzig LCP fast path are the only code of the library compiled with /arch:AVX. The
+# rest keeps the baseline instruction set, so the library still runs on CPUs without AVX when the fast path is not
+# selected (btDantzigLCPFastSupported() checks the CPU). The kernels are kept in their own translation unit, which
+# includes no Bullet header, so that no inline function of a shared header is compiled with VEX encoding there. The
+# fast path only exists for MSVC x64 (BT_DANTZIG_FAST_LCP in MLCPSolvers/btDantzigLCPFast.h); elsewhere the file
+# compiles to nothing. Not /arch:AVX2: with /fp:fast that contracts scalar math into FMA and may use BMI2 and LZCNT,
+# which the CPU check does not cover.
+IF (MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT "${MSVC_CXX_ARCHITECTURE_ID}" MATCHES "ARM")
+	SET_SOURCE_FILES_PROPERTIES(MLCPSolvers/btDantzigLCPFastKernels.cpp PROPERTIES COMPILE_FLAGS "/arch:AVX")
+ENDIF ()
+
 ADD_LIBRARY(BulletDynamics ${BulletDynamics_SRCS} ${BulletDynamics_HDRS})
 SET_TARGET_PROPERTIES(BulletDynamics PROPERTIES VERSION ${BULLET_VERSION})
 SET_TARGET_PROPERTIES(BulletDynamics PROPERTIES SOVERSION ${BULLET_VERSION})
@@ -156,7 +169,7 @@ IF (INSTALL_LIBS)
 								ARCHIVE DESTINATION lib${LIB_SUFFIX})
 				INSTALL(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
 DESTINATION ${INCLUDE_INSTALL_DIR} FILES_MATCHING PATTERN "*.h"  PATTERN
-".svn" EXCLUDE PATTERN "CMakeFiles" EXCLUDE)
+".svn" EXCLUDE PATTERN "CMakeFiles" EXCLUDE PATTERN "btDantzigLCPFastKernels.h" EXCLUDE)
 				INSTALL(FILES ../btBulletDynamicsCommon.h
 DESTINATION ${INCLUDE_INSTALL_DIR}/BulletDynamics)
 			ENDIF (APPLE AND BUILD_SHARED_LIBS AND FRAMEWORK)
