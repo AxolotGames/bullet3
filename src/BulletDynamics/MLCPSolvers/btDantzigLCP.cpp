@@ -112,8 +112,6 @@ rows/columns and manipulate C.
 
 #include <string.h>  //memcpy
 
-bool s_error = false;
-
 //***************************************************************************
 // code generation parameters
 
@@ -1839,7 +1837,7 @@ void btLCP::unpermute()
 bool btSolveDantzigLCP(int n, btScalar *A, btScalar *x, btScalar *b,
 					   btScalar *outer_w, int nub, btScalar *lo, btScalar *hi, int *findex, btDantzigScratchMemory &scratchMem)
 {
-	s_error = false;
+	bool error = false;
 
 	//	printf("btSolveDantzigLCP n=%d\n",n);
 	btAssert(n > 0 && A && x && b && lo && hi && nub >= 0 && nub <= n);
@@ -1862,7 +1860,7 @@ bool btSolveDantzigLCP(int n, btScalar *A, btScalar *x, btScalar *b,
 		btSolveLDLT(A, outer_w, b, n, nskip);
 		memcpy(x, b, n * sizeof(btScalar));
 
-		return !s_error;
+		return !error;
 	}
 
 	const int nskip = (n);
@@ -1899,7 +1897,7 @@ bool btSolveDantzigLCP(int n, btScalar *A, btScalar *x, btScalar *b,
 	bool hit_first_friction_index = false;
 	for (int i = adj_nub; i < n; ++i)
 	{
-		s_error = false;
+		error = false;
 		// the index i is the driving index and indexes i+1..n-1 are "dont care",
 		// i.e. when we make changes to the system those x's will be zero and we
 		// don't care what happens to those w's. in other words, we only consider
@@ -2097,7 +2095,7 @@ bool btSolveDantzigLCP(int n, btScalar *A, btScalar *x, btScalar *b,
 						btSetZero(x + i, n - i);
 						btSetZero(w + i, n - i);
 					}
-					s_error = true;
+					error = true;
 					break;
 				}
 
@@ -2147,7 +2145,7 @@ bool btSolveDantzigLCP(int n, btScalar *A, btScalar *x, btScalar *b,
 			}  // for (;;)
 		}      // else
 
-		if (s_error)
+		if (error)
 		{
 			break;
 		}
@@ -2155,5 +2153,5 @@ bool btSolveDantzigLCP(int n, btScalar *A, btScalar *x, btScalar *b,
 
 	lcp.unpermute();
 
-	return !s_error;
+	return !error;
 }
