@@ -111,9 +111,11 @@ protected:
 	}
 
 	// Derived from the FastPhysics mod (zlib licence, see btDantzigLCPFast.cpp).
-	// Fast path: warm-started fast solve, then a cold fast solve, then the reference solver. A fast result is
-	// retried when it fails solutionAcceptable, so the fast path never gives up on a solution the reference solver
-	// might still find. The inputs are copied again before every retry because the solvers permute them in place.
+	// Fast path: warm-started fast solve, then a cold fast solve. A fast result is retried when it fails
+	// solutionAcceptable. The reference solver is not tried after that: when the cold fast solve fails too, this
+	// returns false and btMLCPSolver falls back to sequential impulse, as it does when the reference solver fails.
+	// A third solve of an island that is already hard to solve costs more than it gains. The inputs are copied
+	// again before the retry because the solver permutes them in place.
 	bool solveFastWithFallback(const btMatrixXu& A, const btVectorXu& b, const btVectorXu& x, const btVectorXu& lo, const btVectorXu& hi, const btAlignedObjectArray<int>& limitDependency, int n, btAlignedObjectArray<btScalar>& ww)
 	{
 		const int nub = 0;
@@ -161,18 +163,7 @@ protected:
 			}
 			cache->store(key, n, &m_interior[0]);
 		}
-		if (fastOk)
-		{
-			return true;
-		}
-
-		// the unmodified reference solver
-		copyInputs(A, b, x, lo, hi, limitDependency, n);
-		for (int i = 0; i < n; i++)
-		{
-			ww[i] = btScalar(0);
-		}
-		return btSolveDantzigLCP(n, &m_A[0], &m_x[0], &m_b[0], &ww[0], nub, &m_lo[0], &m_hi[0], &m_dependencies[0], m_scratchMemory);
+		return fastOk;
 	}
 #endif
 
