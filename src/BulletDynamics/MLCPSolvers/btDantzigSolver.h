@@ -20,6 +20,7 @@ subject to the following restrictions:
 #include "btMLCPSolverInterface.h"
 #include "btDantzigLCP.h"
 #include "btDantzigLCPFast.h"
+#include <string.h>  //memcpy
 
 class btDantzigSolver : public btMLCPSolverInterface
 {
@@ -67,17 +68,27 @@ protected:
 		}
 	}
 
-#if BT_DANTZIG_FAST_LCP
-	// True when every m_x[i] is finite (bit test: /fp:fast may optimise x != x away) and below
-	// m_acceptableUpperLimitSolution in magnitude. A fast result that fails this is retried, so the fast path never
-	// returns a solution the limit would reject (the limit check in solveMLCP reads the input x, not the solution).
-	bool fastSolutionAcceptable(int n) const
+	// False for NaN and +-inf. It tests the exponent bits: with /fp:fast the compiler may optimise a test such as
+	// v != v away, even through a volatile.
+	static bool isFiniteSolutionValue(btScalar v)
+	{
+#ifdef BT_USE_DOUBLE_PRECISION
+		unsigned long long bits;
+		memcpy(&bits, &v, sizeof(bits));
+		return (bits & 0x7FF0000000000000ULL) != 0x7FF0000000000000ULL;
+#else
+		unsigned int bits;
+		memcpy(&bits, &v, sizeof(bits));
+		return (bits & 0x7F800000u) != 0x7F800000u;
+#endif
+	}
+
+	// True when every value of the solution m_x is finite and below m_acceptableUpperLimitSolution in magnitude.
+	bool solutionAcceptable(int n) const
 	{
 		for (int i = 0; i < n; i++)
 		{
-			unsigned int bits;
-			memcpy(&bits, &m_x[i], sizeof(bits));
-			if ((bits & 0x7F800000u) == 0x7F800000u)
+			if (!isFiniteSolutionValue(m_x[i]))
 				return false;
 			if (btFabs(m_x[i]) >= m_acceptableUpperLimitSolution)
 				return false;
@@ -85,6 +96,7 @@ protected:
 		return true;
 	}
 
+#if BT_DANTZIG_FAST_LCP
 	// True when guess marks at least one row that btSolveDantzigLCPFast puts into its initial block: not a friction
 	// row, not unbounded and lo != hi (the same test as in its constructor). Without one, a warm attempt would be
 	// exactly the cold attempt.
@@ -99,8 +111,9 @@ protected:
 	}
 
 	// Derived from the FastPhysics mod (zlib licence, see btDantzigLCPFast.cpp).
-	// Fast path: warm-started fast solve, then a cold fast solve, then the reference solver. The inputs are
-	// copied again before every retry because the solvers permute them in place.
+	// Fast path: warm-started fast solve, then a cold fast solve, then the reference solver. A fast result is
+	// retried when it fails solutionAcceptable, so the fast path never gives up on a solution the reference solver
+	// might still find. The inputs are copied again before every retry because the solvers permute them in place.
 	bool solveFastWithFallback(const btMatrixXu& A, const btVectorXu& b, const btVectorXu& x, const btVectorXu& lo, const btVectorXu& hi, const btAlignedObjectArray<int>& limitDependency, int n, btAlignedObjectArray<btScalar>& ww)
 	{
 		const int nub = 0;
@@ -120,7 +133,7 @@ protected:
 		bool needsCopy = false;
 		if (guess)
 		{
-			fastOk = btSolveDantzigLCPFast(n, &m_A[0], &m_x[0], &m_b[0], &ww[0], nub, &m_lo[0], &m_hi[0], &m_dependencies[0], m_fastScratchMemory, guess) && fastSolutionAcceptable(n);
+			fastOk = btSolveDantzigLCPFast(n, &m_A[0], &m_x[0], &m_b[0], &ww[0], nub, &m_lo[0], &m_hi[0], &m_dependencies[0], m_fastScratchMemory, guess) && solutionAcceptable(n);
 			needsCopy = true;
 		}
 		if (!fastOk)
@@ -133,7 +146,7 @@ protected:
 					ww[i] = btScalar(0);
 				}
 			}
-			fastOk = btSolveDantzigLCPFast(n, &m_A[0], &m_x[0], &m_b[0], &ww[0], nub, &m_lo[0], &m_hi[0], &m_dependencies[0], m_fastScratchMemory, 0) && fastSolutionAcceptable(n);
+			fastOk = btSolveDantzigLCPFast(n, &m_A[0], &m_x[0], &m_b[0], &ww[0], nub, &m_lo[0], &m_hi[0], &m_dependencies[0], m_fastScratchMemory, 0) && solutionAcceptable(n);
 		}
 		if (cache)
 		{
@@ -182,6 +195,18 @@ public:
 		return m_useFastLcp;
 	}
 
+	// solveMLCP fails (btMLCPSolver then falls back to sequential impulse) when a value of the solution is NaN, inf
+	// or this large in magnitude. Default 1000. SIMD_INFINITY effectively turns the limit off; NaN and inf are still
+	// rejected.
+	void setAcceptableUpperLimitSolution(btScalar limit)
+	{
+		m_acceptableUpperLimitSolution = limit;
+	}
+	btScalar getAcceptableUpperLimitSolution() const
+	{
+		return m_acceptableUpperLimitSolution;
+	}
+
 	// Optional, not owned. May be shared by several solvers (it is thread safe). Only used by the fast path.
 	void setWarmStartCache(btDantzigWarmStartCache* cache)
 	{
@@ -220,22 +245,10 @@ public:
 			if (!result)
 				return result;
 
-			//			printf("numAllocas = %d\n",numAllocas);
-			for (int i = 0; i < n; i++)
-			{
-				volatile btScalar xx = m_x[i];
-				if (xx != m_x[i])
-					return false;
-				if (x[i] >= m_acceptableUpperLimitSolution)
-				{
-					return false;
-				}
-
-				if (x[i] <= -m_acceptableUpperLimitSolution)
-				{
-					return false;
-				}
-			}
+			// Check the solution, not the input x (which is only the warm start). The NaN test used to compare
+			// through a volatile, which /fp:fast can optimise away.
+			if (!solutionAcceptable(n))
+				return false;
 
 			for (int i = 0; i < n; i++)
 			{
